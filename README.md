@@ -4,7 +4,7 @@
 
 Telegram bot that runs bookings for Nazarbayev University's Music Room: slot booking, attendance verification, reminders, swaps, and admin operations.
 
-**In production since December 2025, used by about 200 students. The practice slots are usually fully booked**, which is why double-booking protection, fair weekly limits and attendance checks matter.
+**Ran in production starting December 2025, used by about 200 students. It is no longer deployed.** The practice slots were usually fully booked, which is why double-booking protection, fair weekly limits and attendance checks matter.
 
 ![Booking, schedule, admin and equipment flows in Telegram](docs/img/bot.png)
 
