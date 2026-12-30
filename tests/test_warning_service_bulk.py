@@ -4,10 +4,12 @@ from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
 from zoneinfo import ZoneInfo
 
+from app.services.time_service import TZ
 from app.services.warning_service import (
     add_warning,
     apply_progressive_ban,
     effective_unban_at,
+    format_effective_unban_at,
     reset_all_warnings,
     reset_user_warnings,
     revert_latest_warning,
@@ -128,9 +130,17 @@ class WarningServiceBulkTests(IsolatedAsyncioTestCase):
 
     async def test_effective_unban_at_matches_next_midnight_job(self) -> None:
         self.assertEqual(
-            effective_unban_at(datetime(2026, 2, 28, 10, 0, tzinfo=ZoneInfo("UTC"))),
-            datetime(2026, 3, 1, 0, 0, tzinfo=ZoneInfo("UTC")),
+            effective_unban_at(datetime(2026, 2, 28, 10, 0, tzinfo=TZ)),
+            datetime(2026, 3, 1, 0, 0, tzinfo=TZ),
         )
+
+    async def test_effective_unban_at_uses_local_date_of_utc_value(self) -> None:
+        local = datetime(2026, 5, 1, 0, 30, tzinfo=ZoneInfo("Asia/Almaty"))
+        with patch("app.services.warning_service.TZ", ZoneInfo("Asia/Almaty")):
+            self.assertEqual(
+                format_effective_unban_at(local.astimezone(ZoneInfo("UTC"))),
+                "2026-05-02 00:00",
+            )
 
     async def test_late_cancellation_warning_has_no_appeal_button(self) -> None:
         user = SimpleNamespace(id=7, banned=False)

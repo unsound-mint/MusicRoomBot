@@ -18,7 +18,7 @@ from app.core.config import TIMEZONE
 from app.core.database import AsyncSessionLocal
 from app.core.metrics import increment, timed
 from app.core.reset_gate import set_reset_in_progress
-from app.services.booking_service import weekly_reset
+from app.services.booking_service import has_stale_bookings, weekly_reset
 from app.services.config_runtime import get_runtime_config
 from app.services.geo_service import process_geo_checks
 from app.services.reminder_service import process_reminders
@@ -28,7 +28,14 @@ if TYPE_CHECKING:
     from aiogram import Bot
 
 log = logging.getLogger(__name__)
-scheduler = AsyncIOScheduler(timezone=ZoneInfo(TIMEZONE))
+SCHEDULER_TZ = ZoneInfo(TIMEZONE)
+scheduler = AsyncIOScheduler(timezone=SCHEDULER_TZ)
+
+
+def _cron(**fields: int | str) -> CronTrigger:
+    # A trigger passed as an object ignores the scheduler's timezone and falls back
+    # to the machine's, which is UTC in the Docker image.
+    return CronTrigger(timezone=SCHEDULER_TZ, **fields)
 
 
 def _advisory_lock_key(job_name: str) -> int:
@@ -156,6 +163,25 @@ async def weekly_reset_job(bot: Bot | None) -> None:
     await _run_with_advisory_lock("weekly_reset", run)
 
 
+async def weekly_reset_catch_up_job() -> None:
+    """
+    Runs once at startup and clears what a reset missed while the bot was down.
+    No chat announcement: it may run days after the reset was due.
+    """
+
+    async def run() -> None:
+        try:
+            async with AsyncSessionLocal() as db:
+                if await has_stale_bookings(db):
+                    log.warning("Weekly reset was missed, running it now")
+                    await weekly_reset(db)
+        except Exception:
+            log.exception("Weekly reset catch-up failed")
+            raise
+
+    await _run_with_advisory_lock("weekly_reset", run)
+
+
 async def reminder_job(bot: Bot | None) -> None:
     if bot is None:
         log.warning("Skipping reminder job because bot is missing")
@@ -211,9 +237,11 @@ def setup_scheduler(bot: Bot) -> None:
     """
     scheduler.add_job(
         weekly_reset_job,
-        CronTrigger(day_of_week="sun", hour=22, minute=0),
+        _cron(day_of_week="sun", hour=22, minute=0),
         kwargs={"bot": bot},
         id="weekly_reset",
+        # The default drops a run that starts over 1 second late, here for a week.
+        misfire_grace_time=None,
         replace_existing=True,
         coalesce=True,
         max_instances=1,
@@ -221,7 +249,7 @@ def setup_scheduler(bot: Bot) -> None:
 
     scheduler.add_job(
         reminder_job,
-        CronTrigger(minute="*"),
+        _cron(minute="*"),
         kwargs={"bot": bot},
         id="reminders",
         replace_existing=True,
@@ -231,7 +259,7 @@ def setup_scheduler(bot: Bot) -> None:
 
     scheduler.add_job(
         geo_job,
-        CronTrigger(minute="*"),
+        _cron(minute="*"),
         kwargs={"bot": bot},
         id="geo_checks",
         replace_existing=True,
@@ -241,12 +269,21 @@ def setup_scheduler(bot: Bot) -> None:
 
     scheduler.add_job(
         expired_bans_job,
-        CronTrigger(hour=0, minute=0),
+        # Bans end at midnight, but checking every minute lifts them on the next tick
+        # when the bot was down, busy or without a database at 00:00.
+        _cron(minute="*"),
         kwargs={"bot": bot},
         id="expired_bans",
         replace_existing=True,
         coalesce=True,
         max_instances=1,
+    )
+
+    scheduler.add_job(
+        weekly_reset_catch_up_job,
+        id="weekly_reset_catch_up",
+        replace_existing=True,
+        misfire_grace_time=None,
     )
 
     if not scheduler.running:

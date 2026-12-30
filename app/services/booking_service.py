@@ -628,6 +628,19 @@ async def _do_delete_booking(db, booking, bot=None, is_admin_cancel=False) -> bo
     return True
 
 
+async def has_stale_bookings(db) -> bool:
+    """True if a weekly reset was missed: it leaves none of these behind."""
+    q = await db.execute(
+        select(Booking.id)
+        .where(
+            Booking.is_weekly == False,  # noqa: E712
+            Booking.date < get_current_week_dates()[0],
+        )
+        .limit(1)
+    )
+    return q.first() is not None
+
+
 async def weekly_reset(db) -> None:
     """
     Deletes old non-weekly bookings safely.

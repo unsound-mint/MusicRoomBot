@@ -1,6 +1,9 @@
+from datetime import datetime
 from unittest import IsolatedAsyncioTestCase
 from unittest.mock import AsyncMock, Mock, patch
+from zoneinfo import ZoneInfo
 
+from apscheduler.job import Job
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 
 from app.core import metrics
@@ -51,10 +54,46 @@ class SchedulerServiceTests(IsolatedAsyncioTestCase):
         job_ids = [job["id"] for job in jobs]
         self.assertCountEqual(
             job_ids,
-            ["weekly_reset", "reminders", "geo_checks", "expired_bans"],
+            [
+                "weekly_reset",
+                "weekly_reset_catch_up",
+                "reminders",
+                "geo_checks",
+                "expired_bans",
+            ],
         )
         self.assertEqual(len(job_ids), len(set(job_ids)))
         self.assertEqual(start.call_count, 1)
+
+    async def _configured_jobs(self) -> dict[str, Job]:
+        test_scheduler = AsyncIOScheduler(timezone=scheduler_service.SCHEDULER_TZ)
+        with (
+            patch.object(scheduler_service, "scheduler", test_scheduler),
+            patch.object(test_scheduler, "start"),
+        ):
+            scheduler_service.setup_scheduler(bot=object())
+        return {job.id: job for job in test_scheduler.get_jobs()}
+
+    async def test_jobs_follow_configured_timezone_not_the_machines(self) -> None:
+        tz = ZoneInfo("Pacific/Kiritimati")
+        with patch.object(scheduler_service, "SCHEDULER_TZ", tz):
+            jobs = await self._configured_jobs()
+
+        fires_at = jobs["weekly_reset"].trigger.get_next_fire_time(
+            None, datetime(2026, 5, 1, 12, 0, tzinfo=tz)
+        )
+        self.assertEqual(fires_at, datetime(2026, 5, 3, 22, 0, tzinfo=tz))
+
+    async def test_missed_daily_and_weekly_runs_are_caught_up(self) -> None:
+        jobs = await self._configured_jobs()
+
+        started = datetime(2026, 5, 2, 0, 5, 30, tzinfo=scheduler_service.SCHEDULER_TZ)
+        self.assertEqual(
+            jobs["expired_bans"].trigger.get_next_fire_time(None, started),
+            started.replace(minute=6, second=0),
+        )
+        self.assertIsNone(jobs["weekly_reset"].misfire_grace_time)
+        self.assertIn("weekly_reset_catch_up", jobs)
 
     async def test_reminder_job_runs_when_advisory_lock_acquired(self) -> None:
         session = AsyncMock()
