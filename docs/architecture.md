@@ -115,10 +115,14 @@ handles:
 - weekly reset notifications and recurring slot state
 - hourly and 15-minute reminders
 - attendance and location-related checks
+- lifting expired bans at the local midnight after they end
 
 Reminder and check-in jobs select bookings by time window and persist what they
 sent (`reminded_hourly_at`, `reminded_15_at`, `location_prompted`), so a missed or
-repeated tick neither loses nor duplicates a message. Each job also holds a
+repeated tick neither loses nor duplicates a message. Expired bans are checked every
+minute for the same reason. A weekly reset that starts late still runs, and one missed
+while the bot was down is done at the next startup, without the chat announcement.
+All schedules use `TIMEZONE`. Each job also holds a
 PostgreSQL advisory lock while it runs.
 
 The supported deployment is one bot replica. Advisory locks cover a brief overlap

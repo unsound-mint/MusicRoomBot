@@ -9,7 +9,7 @@ from sqlalchemy import func, select, update
 from app.models.user import User
 from app.services.config_runtime import RuntimeConfigValue, get_many
 from app.services.invite_service import send_access_granted_dm
-from app.services.time_service import now_tz
+from app.services.time_service import TZ, now_tz
 
 log = logging.getLogger(__name__)
 
@@ -50,12 +50,10 @@ def _ban_duration_months(ban_count: int) -> int:
 
 
 def effective_unban_at(banned_until: datetime) -> datetime:
-    """Return the next scheduler run that can actually lift this ban."""
-    midnight = datetime.combine(
-        banned_until.date(),
-        time.min,
-        tzinfo=banned_until.tzinfo,
-    )
+    """Return the local midnight at which `unban_expired_users` lifts this ban."""
+    # The database returns UTC, whose date can be a day behind the local one.
+    banned_until = banned_until.astimezone(TZ)
+    midnight = datetime.combine(banned_until.date(), time.min, tzinfo=TZ)
     if banned_until <= midnight:
         return midnight
     return midnight + timedelta(days=1)
@@ -109,14 +107,20 @@ async def notify_manual_ban(
 
 
 async def unban_expired_users(*, db, bot) -> int:
-    now = now_tz()
+    """
+    Lift bans whose announced end (see `effective_unban_at`) has passed.
+
+    Comparing with the last midnight keeps a ban in place until the date the user
+    was given, whatever time of day this runs.
+    """
+    last_midnight = now_tz().replace(hour=0, minute=0, second=0, microsecond=0)
     users = list(
         (
             await db.execute(
                 select(User)
                 .where(User.banned.is_(True))
                 .where(User.banned_until.is_not(None))
-                .where(User.banned_until <= now)
+                .where(User.banned_until <= last_midnight)
             )
         ).scalars()
     )
